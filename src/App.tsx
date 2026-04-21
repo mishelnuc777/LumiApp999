@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './lib/AuthContext';
 import { 
@@ -46,6 +46,43 @@ const formatDate = (date: any) => {
   if (!date) return 'justo ahora';
   return formatDistanceToNow(date.toDate(), { addSuffix: true, locale: es });
 };
+
+const getErrorMessage = (error: unknown) => {
+  if (error && typeof error === 'object' && 'message' in error && typeof (error as any).message === 'string') {
+    return (error as any).message;
+  }
+  return 'Ocurrió un error inesperado.';
+};
+
+type ToastLevel = 'success' | 'error';
+type Toast = { id: number; message: string; level: ToastLevel };
+type ToastContextType = { pushToast: (message: string, level?: ToastLevel) => void };
+
+const ToastContext = createContext<ToastContextType>({ pushToast: () => {} });
+const useToast = () => useContext(ToastContext);
+
+const ToastViewport = ({ toasts }: { toasts: Toast[] }) => (
+  <div className="fixed top-4 right-4 z-[200] space-y-2 w-[min(92vw,360px)]">
+    <AnimatePresence>
+      {toasts.map((toast) => (
+        <motion.div
+          key={toast.id}
+          initial={{ opacity: 0, y: -8, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -8, scale: 0.98 }}
+          className={cn(
+            "rounded-2xl px-4 py-3 text-sm font-bold shadow-xl border",
+            toast.level === 'success'
+              ? "bg-emerald-50 text-emerald-700 border-emerald-100"
+              : "bg-red-50 text-red-700 border-red-100"
+          )}
+        >
+          {toast.message}
+        </motion.div>
+      ))}
+    </AnimatePresence>
+  </div>
+);
 
 // --- Components ---
 const AuthGuard = ({ children }: { children: React.ReactNode }) => {
@@ -163,6 +200,7 @@ const PseudonymSetup = ({ onClose }: { onClose: () => void }) => {
 
 const CreatePostModal = ({ isOpen, onClose }: { isOpen: boolean, onClose: () => void }) => {
   const { user, profile } = useAuth();
+  const { pushToast } = useToast();
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(false);
@@ -187,9 +225,12 @@ const CreatePostModal = ({ isOpen, onClose }: { isOpen: boolean, onClose: () => 
       });
       setTitle('');
       setContent('');
+      pushToast('Publicación creada correctamente.');
       onClose();
     } catch (err: any) {
-      setError(err.message);
+      const message = getErrorMessage(err);
+      setError(message);
+      pushToast(message, 'error');
     } finally {
       setLoading(false);
     }
@@ -375,6 +416,7 @@ const RightPanel = () => {
 
 const PostCard = ({ post, userVote }: { post: Post; userVote?: 1 | -1 }) => {
   const { user, profile, refreshProfile } = useAuth();
+  const { pushToast } = useToast();
   const isSaved = profile?.savedPosts?.includes(post.id);
   const [isVoting, setIsVoting] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
@@ -387,12 +429,15 @@ const PostCard = ({ post, userVote }: { post: Post; userVote?: 1 | -1 }) => {
     try {
       if (isSaved) {
         await unsavePost(user.uid, post.id);
+        pushToast('Publicación eliminada de guardados.');
       } else {
         await savePost(user.uid, post.id);
+        pushToast('Publicación guardada.');
       }
       await refreshProfile();
     } catch (err) {
       console.error(err);
+      pushToast(getErrorMessage(err), 'error');
     }
   };
 
@@ -404,8 +449,10 @@ const PostCard = ({ post, userVote }: { post: Post; userVote?: 1 | -1 }) => {
     setIsVoting(true);
     try {
       await voteOnPost(post.id, user.uid, value);
+      pushToast('Voto registrado.');
     } catch (err) {
       console.error(err);
+      pushToast(getErrorMessage(err), 'error');
     } finally {
       setIsVoting(false);
     }
@@ -422,11 +469,16 @@ const PostCard = ({ post, userVote }: { post: Post; userVote?: 1 | -1 }) => {
     try {
       if (navigator.share) {
         await navigator.share(shareData);
+        pushToast('Enlace compartido.');
       } else if (navigator.clipboard) {
         await navigator.clipboard.writeText(shareUrl);
+        pushToast('Link copiado.');
+      } else {
+        pushToast('No se pudo compartir en este dispositivo.', 'error');
       }
     } catch (err) {
       console.error('Share failed', err);
+      pushToast(getErrorMessage(err), 'error');
     } finally {
       setIsSharing(false);
     }
@@ -538,6 +590,7 @@ const PostDetailPage = () => {
   const post = posts.find(p => p.id === id);
   const { comments, loading: commentsLoading } = useComments(id || '');
   const { user, profile } = useAuth();
+  const { pushToast } = useToast();
   const userVotes = useUserVotes(user?.uid);
   const [newComment, setNewComment] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -557,8 +610,10 @@ const PostDetailPage = () => {
         isAnonymous: false,
       });
       setNewComment('');
+      pushToast('Comentario publicado.');
     } catch (err) {
       console.error(err);
+      pushToast(getErrorMessage(err), 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -928,38 +983,51 @@ const LoginPage = () => {
 };
 
 export default function App() {
+  const [toasts, setToasts] = useState<Toast[]>([]);
+
+  const pushToast = (message: string, level: ToastLevel = 'success') => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev, { id, message, level }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 2800);
+  };
+
   return (
     <Router>
-      <AuthProvider>
-        <div className="min-h-screen bg-slate-soft selection:bg-accent/30 lowercase-labels">
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/*" element={
-              <AuthGuard>
-                <div className="flex min-h-screen relative">
-                  <Sidebar />
-                  <main className="flex-1 xl:ml-72 2xl:mr-80 min-h-screen pb-20">
-                    <AnimatePresence mode="wait">
-                      <Routes>
-                        <Route path="/" element={<FeedPage />} />
-                        <Route path="/post/:id" element={<PostDetailPage />} />
-                        <Route path="/popular" element={<div className="p-12 text-center text-gray-400 font-bold">Tendencias globales en desarrollo...</div>} />
-                        <Route path="/communities" element={<div className="p-12 text-center text-gray-400 font-bold">Explora gremios y comunidades...</div>} />
-                        <Route path="/notifications" element={<div className="p-12 text-center text-gray-400 font-bold">Tu centro de notificaciones...</div>} />
-                        <Route path="/saved" element={<SavedPage />} />
-                        <Route path="/profile/:id" element={<div className="p-12 text-center text-gray-400 font-bold">Perfil profesional del colega...</div>} />
-                        <Route path="/settings" element={<div className="p-12 text-center text-gray-400 font-bold">Configuración de seguridad y privacidad...</div>} />
-                        <Route path="*" element={<Navigate to="/" />} />
-                      </Routes>
-                    </AnimatePresence>
-                  </main>
-                  <RightPanel />
-                </div>
-              </AuthGuard>
-            } />
-          </Routes>
-        </div>
-      </AuthProvider>
+      <ToastContext.Provider value={{ pushToast }}>
+        <AuthProvider>
+          <div className="min-h-screen bg-slate-soft selection:bg-accent/30 lowercase-labels">
+            <ToastViewport toasts={toasts} />
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/*" element={
+                <AuthGuard>
+                  <div className="flex min-h-screen relative">
+                    <Sidebar />
+                    <main className="flex-1 xl:ml-72 2xl:mr-80 min-h-screen pb-20">
+                      <AnimatePresence mode="wait">
+                        <Routes>
+                          <Route path="/" element={<FeedPage />} />
+                          <Route path="/post/:id" element={<PostDetailPage />} />
+                          <Route path="/popular" element={<div className="p-12 text-center text-gray-400 font-bold">Tendencias globales en desarrollo...</div>} />
+                          <Route path="/communities" element={<div className="p-12 text-center text-gray-400 font-bold">Explora gremios y comunidades...</div>} />
+                          <Route path="/notifications" element={<div className="p-12 text-center text-gray-400 font-bold">Tu centro de notificaciones...</div>} />
+                          <Route path="/saved" element={<SavedPage />} />
+                          <Route path="/profile/:id" element={<div className="p-12 text-center text-gray-400 font-bold">Perfil profesional del colega...</div>} />
+                          <Route path="/settings" element={<div className="p-12 text-center text-gray-400 font-bold">Configuración de seguridad y privacidad...</div>} />
+                          <Route path="*" element={<Navigate to="/" />} />
+                        </Routes>
+                      </AnimatePresence>
+                    </main>
+                    <RightPanel />
+                  </div>
+                </AuthGuard>
+              } />
+            </Routes>
+          </div>
+        </AuthProvider>
+      </ToastContext.Provider>
     </Router>
   );
 }
