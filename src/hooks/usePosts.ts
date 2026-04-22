@@ -12,16 +12,22 @@ import {
   doc,
   increment,
   runTransaction,
+  getDoc,
+  setDoc,
 } from 'firebase/firestore';
 import { moderateContent } from '../services/aiModeration';
+import { createNotification } from '../lib/firebase';
+import { parseHashtags } from '../lib/hashtags';
 
 export interface Post {
   id: string;
+  userId?: string;
   authorId: string;
   authorPseudonym: string;
   authorAvatar: string;
   title: string;
   content: string;
+  imageUrl?: string;
   communityId: string;
   communityName: string;
   upvotes: number;
@@ -65,6 +71,75 @@ export function usePosts(communityId?: string, trending?: boolean) {
   return { posts, loading };
 }
 
+export function usePostsByUser(profileId?: string) {
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!profileId) {
+      setPosts([]);
+      setLoading(false);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'posts'),
+      where('userId', '==', profileId),
+      orderBy('createdAt', 'desc'),
+      limit(50),
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const next = snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Post[];
+        setPosts(next);
+        setLoading(false);
+      },
+      () => setLoading(false),
+    );
+
+    return unsubscribe;
+  }, [profileId]);
+
+  return { posts, loading };
+}
+
+export function usePostsByHashtag(tag?: string) {
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const normalized = (tag || '').trim().toLowerCase();
+    if (!normalized) {
+      setPosts([]);
+      setLoading(false);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'posts'),
+      where('hashtags', 'array-contains', normalized),
+      orderBy('createdAt', 'desc'),
+      limit(50),
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const next = snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Post[];
+        setPosts(next);
+        setLoading(false);
+      },
+      () => setLoading(false),
+    );
+
+    return unsubscribe;
+  }, [tag]);
+
+  return { posts, loading };
+}
+
 export function useUserVotes(userId?: string) {
   const [votes, setVotes] = useState<VoteMap>({});
 
@@ -92,7 +167,14 @@ export function useUserVotes(userId?: string) {
   return votes;
 }
 
-export async function voteOnPost(postId: string, userId: string, value: VoteType) {
+export type VoteActorMeta = { pseudonym: string; avatarUrl: string };
+
+export async function voteOnPost(
+  postId: string,
+  userId: string,
+  value: VoteType,
+  actor?: VoteActorMeta,
+) {
   const upvoteRef = doc(db, "votes", `${userId}_${postId}_up`);
   const downvoteRef = doc(db, "votes", `${userId}_${postId}_down`);
   const postRef = doc(db, "posts", postId);
@@ -141,11 +223,40 @@ export async function voteOnPost(postId: string, userId: string, value: VoteType
       updatedAt: serverTimestamp(),
     });
   });
+
+  if (!actor) return;
+
+  const [upSnap, downSnap, postSnap] = await Promise.all([
+    getDoc(upvoteRef),
+    getDoc(downvoteRef),
+    getDoc(postRef),
+  ]);
+  const activeVote: VoteType | 0 = upSnap.exists() ? 1 : downSnap.exists() ? -1 : 0;
+  if (activeVote === 0) return;
+
+  const authorId = postSnap.data()?.authorId as string | undefined;
+  const postTitle = (postSnap.data()?.title as string | undefined) ?? null;
+  if (!authorId || authorId === userId) return;
+
+  try {
+    await createNotification({
+      userId: authorId,
+      actorId: userId,
+      actorPseudonym: actor.pseudonym,
+      actorAvatarUrl: actor.avatarUrl,
+      type: 'vote',
+      postId,
+      postTitle,
+      voteValue: activeVote,
+    });
+  } catch {
+    // Non-blocking if rules/index are not ready.
+  }
 }
 
 export async function createPost(data: Partial<Post>) {
-  // Extract hashtags
-  const hashtags = data.content?.match(/#[a-z0-9_]+/gi) || [];
+  // Extract hashtags (normalized, de-duped).
+  const hashtags = parseHashtags(`${data.title || ''}\n${data.content || ''}`);
 
   // AI Moderation before saving
   const modResult = await moderateContent((data.content || "") + " " + (data.title || ""));
@@ -156,6 +267,7 @@ export async function createPost(data: Partial<Post>) {
 
   const postData = {
     ...data,
+    userId: data.authorId,
     hashtags,
     upvotes: 1,
     downvotes: 0,
@@ -167,5 +279,21 @@ export async function createPost(data: Partial<Post>) {
   };
 
   const docRef = await addDoc(collection(db, "posts"), postData);
+
+  // Lightweight trends: increment count per hashtag (best-effort, non-blocking).
+  try {
+    await Promise.all(
+      hashtags.map((tag) =>
+        setDoc(
+          doc(db, 'trends', tag),
+          { tag, count: increment(1) },
+          { merge: true },
+        ),
+      ),
+    );
+  } catch {
+    // Non-blocking: rules/index may not be configured for trends yet.
+  }
+
   return docRef.id;
 }

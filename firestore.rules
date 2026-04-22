@@ -20,6 +20,22 @@ service cloud.firestore {
         && data.avatarUrl is string && data.avatarUrl.size() <= 500;
     }
 
+    function isValidUserUpdate() {
+      let allowedFields = [
+        "pseudonym",
+        "displayName",
+        "avatarUrl",
+        "photoURL",
+        "coverURL",
+        "bio",
+        "savedPosts",
+        "followersCount",
+        "followingCount"
+      ];
+      let change = request.resource.data.diff(resource.data);
+      return change.changedKeys().hasOnly(allowedFields);
+    }
+
     function isSavedPostsOnlyUpdate() {
       return incoming().diff(existing()).affectedKeys().hasOnly(['savedPosts'])
         && incoming().savedPosts is list;
@@ -39,20 +55,34 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    // Inbox owner is `userId` only (do not use recipientId). Actor is `actorId`.
+    function isValidNotificationCreate(data) {
+      return data.actorId == request.auth.uid
+        && data.userId is string
+        && data.userId != data.actorId
+        && data.read == false
+        && data.createdAt == request.time
+        && data.actorPseudonym is string && data.actorPseudonym.size() >= 1 && data.actorPseudonym.size() <= 40
+        && data.actorAvatarUrl is string && data.actorAvatarUrl.size() <= 500
+        && data.type in ['comment', 'vote', 'follow']
+        && (
+          (data.type == 'comment'
+            && data.postId is string && data.postId.size() >= 3
+            && data.commentId is string && data.commentId.size() >= 3)
+          || (data.type == 'vote'
+            && data.postId is string && data.postId.size() >= 3
+            && (data.voteValue == 1 || data.voteValue == -1))
+          || (data.type == 'follow')
+        );
+    }
+
     // --- Rules ---
 
     match /users/{userId} {
       allow get: if isSignedIn();
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid; // Secure list
+      allow list: if isSignedIn();
       allow create: if isOwner(userId) && isValidUser(incoming());
-      allow update: if isOwner(userId) 
-        && (
-          // Keep strict validation for profile updates.
-          (isValidUser(incoming())
-            && incoming().diff(existing()).affectedKeys().hasOnly(['pseudonym', 'displayName', 'avatarUrl', 'bio', 'savedPosts']))
-          // Allow bookmark toggles even for legacy docs missing strict profile fields.
-          || isSavedPostsOnlyUpdate()
-        );
+      allow update: if isOwner(userId) && isSignedIn() && isValidUserUpdate();
     }
 
     match /communities/{communityId} {
@@ -93,6 +123,25 @@ service cloud.firestore {
         && (incoming().value == 1 || incoming().value == -1);
       allow update: if false; // Votes are typically deleted and recreated or toggled
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // Inbox: read / update / delete when resource.data.userId is the signed-in user.
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidNotificationCreate(incoming());
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        && incoming().read == true;
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /follows/{followId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && request.resource.data.followerId == request.auth.uid;
+      allow delete: if request.auth != null
+        && resource.data.followerId == request.auth.uid;
     }
   }
 }

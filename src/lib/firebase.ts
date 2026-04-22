@@ -8,12 +8,28 @@ import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
 } from 'firebase/auth';
-import { getFirestore, doc, setDoc, getDoc, getDocFromServer, updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
+import {
+  getFirestore,
+  doc,
+  setDoc,
+  getDoc,
+  getDocFromServer,
+  updateDoc,
+  arrayUnion,
+  arrayRemove,
+  collection,
+  addDoc,
+  serverTimestamp,
+  increment,
+  runTransaction,
+} from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
 
 const getAuthErrorMessage = (error: any) => {
@@ -101,6 +117,8 @@ export interface UserProfile {
   displayName: string;
   avatarUrl: string;
   bio: string;
+  photoURL: string;
+  coverURL: string;
   isVerifiedNurse: boolean;
   createdAt: any;
   followersCount: number;
@@ -120,7 +138,22 @@ export const getUserProfile = async (userId: string): Promise<UserProfile | null
   const docRef = doc(db, "users", userId);
   const docSnap = await getDoc(docRef);
   if (docSnap.exists()) {
-    return docSnap.data() as UserProfile;
+    const data = docSnap.data() as Partial<UserProfile>;
+    return {
+      userId,
+      pseudonym: data.pseudonym || '',
+      displayName: data.displayName || '',
+      avatarUrl: data.avatarUrl || data.photoURL || '',
+      bio: data.bio || '',
+      photoURL: data.photoURL || data.avatarUrl || '',
+      coverURL: data.coverURL || '',
+      isVerifiedNurse: Boolean(data.isVerifiedNurse),
+      createdAt: data.createdAt ?? null,
+      followersCount: data.followersCount ?? 0,
+      followingCount: data.followingCount ?? 0,
+      karma: data.karma ?? 0,
+      savedPosts: data.savedPosts ?? [],
+    } as UserProfile;
   }
   return null;
 };
@@ -140,6 +173,8 @@ export const createUserProfile = async (userId: string, data: Partial<UserProfil
     displayName: data.displayName || '',
     avatarUrl: data.avatarUrl || `https://api.dicebear.com/7.x/bottts-neutral/svg?seed=${pseudonym}`,
     bio: data.bio || '',
+    photoURL: data.photoURL || '',
+    coverURL: data.coverURL || '',
     isVerifiedNurse: false,
     createdAt: new Date().toISOString(),
     followersCount: 0,
@@ -150,6 +185,70 @@ export const createUserProfile = async (userId: string, data: Partial<UserProfil
 
   await setDoc(docRef, profilePayload);
   return profilePayload;
+};
+
+export const updateUserBio = async (userId: string, bio: string) => {
+  // Validate auth state and userId before Firestore operations
+  if (!auth.currentUser) {
+    throw new Error('User not authenticated');
+  }
+  if (!userId || typeof userId !== 'string' || userId.trim().length === 0) {
+    throw new Error('Invalid userId provided');
+  }
+  if (typeof bio !== 'string') {
+    throw new Error('Invalid bio provided');
+  }
+  
+  try {
+    const docRef = doc(db, 'users', userId.trim());
+    await updateDoc(docRef, { bio: bio.trim() });
+  } catch (error: any) {
+    console.error('Error updating user bio:', error);
+    throw new Error(`Failed to update bio: ${error?.message || 'Unknown error'}`);
+  }
+};
+
+export const updateUserPhotoURL = async (userId: string, photoURL: string) => {
+  // Validate auth state and userId before Firestore operations
+  if (!auth.currentUser) {
+    throw new Error('User not authenticated');
+  }
+  if (!userId || typeof userId !== 'string' || userId.trim().length === 0) {
+    throw new Error('Invalid userId provided');
+  }
+  if (!photoURL || typeof photoURL !== 'string' || photoURL.trim().length === 0) {
+    throw new Error('Invalid photoURL provided');
+  }
+  
+  try {
+    const docRef = doc(db, 'users', userId.trim());
+    // Keep legacy avatar consumers in sync.
+    await updateDoc(docRef, { photoURL: photoURL.trim(), avatarUrl: photoURL.trim() });
+  } catch (error: any) {
+    console.error('Error updating user photo URL:', error);
+    throw new Error(`Failed to update profile photo: ${error?.message || 'Unknown error'}`);
+  }
+};
+
+export const updateUserCoverURL = async (userId: string, coverURL: string) => {
+  // Validate auth state and userId before Firestore operations
+  if (!auth.currentUser) {
+    throw new Error('User not authenticated');
+  }
+  if (!userId || typeof userId !== 'string' || userId.trim().length === 0) {
+    throw new Error('Invalid userId provided');
+  }
+  if (!coverURL || typeof coverURL !== 'string' || coverURL.trim().length === 0) {
+    throw new Error('Invalid coverURL provided');
+  }
+  
+  try {
+    const docRef = doc(db, 'users', userId.trim());
+    await updateDoc(docRef, { coverURL: coverURL.trim() });
+  } catch (error: any) {
+    console.error('Error updating user cover URL:', error);
+    throw new Error(`Failed to update cover photo: ${error?.message || 'Unknown error'}`);
+  }
 };
 
 export const savePost = async (userId: string, postId: string) => {
@@ -165,3 +264,111 @@ export const unsavePost = async (userId: string, postId: string) => {
     savedPosts: arrayRemove(postId)
   });
 };
+
+// --- Notifications (collection: notifications) ---
+
+export type NotificationType = 'comment' | 'vote' | 'follow';
+
+export type LumiNotification = {
+  id: string;
+  /** Recipient inbox owner — must match Firebase Auth UID (Firestore field `userId`). */
+  userId: string;
+  actorId: string;
+  actorPseudonym: string;
+  actorAvatarUrl: string;
+  type: NotificationType;
+  read: boolean;
+  createdAt: unknown;
+  postId?: string | null;
+  postTitle?: string | null;
+  commentId?: string | null;
+  voteValue?: 1 | -1 | null;
+};
+
+/**
+ * Inbox owner (recipient) is always `userId`. The acting user is always `actorId`.
+ * Do not use or store `recipientId` — that name is not part of this API.
+ */
+export type CreateNotificationInput = {
+  userId: string;
+  actorId: string;
+  actorPseudonym: string;
+  actorAvatarUrl: string;
+  type: NotificationType;
+  postId?: string | null;
+  postTitle?: string | null;
+  commentId?: string | null;
+  voteValue?: 1 | -1 | null;
+};
+
+/** Persists `userId` (inbox) and `actorId` (doer) plus `...rest` (type, postId, postTitle, etc.). */
+export async function createNotification(input: CreateNotificationInput): Promise<void> {
+  const { userId, actorId, ...rest } = input;
+  if (userId === actorId) return;
+  await addDoc(collection(db, 'notifications'), {
+    userId,
+    actorId,
+    ...rest,
+    read: false,
+    createdAt: serverTimestamp(),
+  });
+}
+
+export async function markNotificationRead(notificationId: string): Promise<void> {
+  await updateDoc(doc(db, 'notifications', notificationId), { read: true });
+}
+
+// --- Follows (collection: follows, doc id followerId_followingId) ---
+
+export async function followUser(
+  followerId: string,
+  followingId: string,
+  actorDisplay: { pseudonym: string; avatarUrl: string },
+): Promise<void> {
+  if (followerId === followingId) return;
+  const followRef = doc(db, 'follows', `${followerId}_${followingId}`);
+  const followerUserRef = doc(db, 'users', followerId);
+  const followingUserRef = doc(db, 'users', followingId);
+
+  const created = await runTransaction(db, async (tx) => {
+    const snap = await tx.get(followRef);
+    if (snap.exists()) return false;
+
+    tx.set(followRef, {
+      followerId,
+      followingId,
+      createdAt: serverTimestamp(),
+    });
+    // Keep profile counters in sync and race-safe.
+    tx.update(followerUserRef, { followingCount: increment(1) });
+    tx.update(followingUserRef, { followersCount: increment(1) });
+    return true;
+  });
+
+  // Trigger notification only when a new follow edge is created.
+  if (created) {
+    await createNotification({
+      userId: followingId,
+      actorId: followerId,
+      actorPseudonym: actorDisplay.pseudonym,
+      actorAvatarUrl: actorDisplay.avatarUrl,
+      type: 'follow',
+    });
+  }
+}
+
+export async function unfollowUser(followerId: string, followingId: string): Promise<void> {
+  if (followerId === followingId) return;
+  const followRef = doc(db, 'follows', `${followerId}_${followingId}`);
+  const followerUserRef = doc(db, 'users', followerId);
+  const followingUserRef = doc(db, 'users', followingId);
+
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(followRef);
+    if (!snap.exists()) return;
+
+    tx.delete(followRef);
+    tx.update(followerUserRef, { followingCount: increment(-1) });
+    tx.update(followingUserRef, { followersCount: increment(-1) });
+  });
+}

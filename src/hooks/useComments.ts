@@ -1,16 +1,16 @@
 import { useState, useEffect } from 'react';
-import { db } from '../lib/firebase';
-import { 
-  collection, 
-  query, 
-  where, 
-  orderBy, 
-  onSnapshot, 
-  addDoc, 
+import { db, createNotification } from '../lib/firebase';
+import {
+  collection,
+  query,
+  orderBy,
+  onSnapshot,
+  addDoc,
   serverTimestamp,
   doc,
   updateDoc,
-  increment
+  increment,
+  getDoc,
 } from 'firebase/firestore';
 
 export interface Comment {
@@ -62,12 +62,37 @@ export async function createComment(postId: string, data: Partial<Comment>) {
   };
 
   const docRef = await addDoc(collection(db, "posts", postId, "comments"), commentData);
-  
-  // Increment comment count on post
+
   const postRef = doc(db, "posts", postId);
+  const postSnap = await getDoc(postRef);
   await updateDoc(postRef, {
-    commentCount: increment(1)
+    commentCount: increment(1),
   });
+
+  const postAuthorId = postSnap.data()?.authorId as string | undefined;
+  const postTitle = (postSnap.data()?.title as string | undefined) ?? null;
+  if (
+    postAuthorId &&
+    data.authorId &&
+    postAuthorId !== data.authorId &&
+    data.authorPseudonym &&
+    data.authorAvatar
+  ) {
+    try {
+      await createNotification({
+        userId: postAuthorId,
+        actorId: data.authorId,
+        actorPseudonym: data.authorPseudonym,
+        actorAvatarUrl: data.authorAvatar,
+        type: 'comment',
+        postId,
+        postTitle,
+        commentId: docRef.id,
+      });
+    } catch {
+      // Non-blocking: notification rules or index may not be deployed yet.
+    }
+  }
 
   return docRef.id;
 }
