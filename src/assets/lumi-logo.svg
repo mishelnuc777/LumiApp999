@@ -1,0 +1,22 @@
+<svg width="200" height="200" viewBox="0 0 200 200" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="logoGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#22d3ee;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#3b82f6;stop-opacity:1" />
+    </linearGradient>
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="3" result="coloredBlur"/>
+      <feMerge>
+        <feMergeNode in="coloredBlur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <circle cx="100" cy="100" r="90" fill="url(#logoGradient)" filter="url(#glow)" opacity="0.2"/>
+  <circle cx="100" cy="100" r="75" stroke="url(#logoGradient)" stroke-width="4" fill="none" filter="url(#glow)"/>
+  <path d="M70 80 Q100 50 130 80 Q160 110 130 140 Q100 170 70 140 Q40 110 70 80" fill="url(#logoGradient)" filter="url(#glow)"/>
+  <circle cx="85" cy="95" r="8" fill="white"/>
+  <circle cx="115" cy="95" r="8" fill="white"/>
+  <path d="M85 115 Q100 125 115 115" stroke="white" stroke-width="4" stroke-linecap="round" fill="none"/>
+  <text x="100" y="180" text-anchor="middle" fill="url(#logoGradient)" font-family="Arial, sans-serif" font-weight="bold" font-size="24" filter="url(#glow)">Lumi</text>
+</svg>

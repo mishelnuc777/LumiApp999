@@ -1,5 +1,15 @@
 {
   "projects": {
     "default": "gen-lang-client-0132966046"
-  }
+  },
+  "targets": {
+    "gen-lang-client-0132966046": {
+      "hosting": {
+        "lumiapp": [
+          "lumiapp-clinic"
+        ]
+      }
+    }
+  },
+  "etags": {}
 }

@@ -4,15 +4,17 @@ import {
   collection,
   query,
   orderBy,
-  limit,
   onSnapshot,
+  limit,
   where,
   addDoc,
   serverTimestamp,
   doc,
+  updateDoc,
   increment,
-  runTransaction,
   getDoc,
+  deleteDoc,
+  runTransaction,
   setDoc,
 } from 'firebase/firestore';
 import { moderateContent } from '../services/aiModeration';
@@ -38,6 +40,7 @@ export interface Post {
   medicalFlag: boolean;
   isAnonymous: boolean;
   hashtags: string[];
+  type?: 'bio'; // Optional type for special posts
 }
 
 export type VoteType = 1 | -1;
@@ -84,23 +87,58 @@ export function usePostsByUser(profileId?: string) {
 
     const q = query(
       collection(db, 'posts'),
-      where('userId', '==', profileId),
-      orderBy('createdAt', 'desc'),
-      limit(50),
+      where('authorId', '==', profileId),
+      orderBy('createdAt', 'desc')
     );
 
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const next = snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Post[];
-        setPosts(next);
-        setLoading(false);
-      },
-      () => setLoading(false),
-    );
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const postsData = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+      })) as Post[];
+      setPosts(postsData);
+      setLoading(false);
+    }, (error) => {
+      console.error('Error fetching user posts:', error);
+      setLoading(false);
+    });
 
-    return unsubscribe;
+    return () => unsubscribe();
   }, [profileId]);
+
+  return { posts, loading };
+}
+
+export function useTrendingPosts() {
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    // Get posts from last 24 hours
+    const last24Hours = new Date();
+    last24Hours.setHours(last24Hours.getHours() - 24);
+
+    const q = query(
+      collection(db, 'posts'),
+      where('createdAt', '>=', last24Hours),
+      orderBy('score', 'desc'),
+      limit(10)
+    );
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const postsData = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+      })) as Post[];
+      setPosts(postsData);
+      setLoading(false);
+    }, (error) => {
+      console.error('Error fetching trending posts:', error);
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
 
   return { posts, loading };
 }
@@ -252,6 +290,20 @@ export async function voteOnPost(
   } catch {
     // Non-blocking if rules/index are not ready.
   }
+}
+
+export async function deletePost(postId: string) {
+  const postRef = doc(db, 'posts', postId);
+  await deleteDoc(postRef);
+}
+
+export async function updatePost(postId: string, data: Partial<Post>) {
+  const postRef = doc(db, 'posts', postId);
+  const updateData = {
+    ...data,
+    updatedAt: serverTimestamp(),
+  };
+  await updateDoc(postRef, updateData);
 }
 
 export async function createPost(data: Partial<Post>) {

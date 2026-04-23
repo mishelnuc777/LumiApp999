@@ -8,6 +8,7 @@ interface AuthContextType {
   loading: boolean;
   profileResolved: boolean;
   refreshProfile: () => Promise<void>;
+  signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -16,6 +17,7 @@ const AuthContext = createContext<AuthContextType>({
   loading: true,
   profileResolved: false,
   refreshProfile: async () => {},
+  signOut: async () => {},
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -59,8 +61,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const signOut = async () => {
+    try {
+      await auth.signOut();
+    } catch (error) {
+      console.error('Error signing out:', error);
+    }
+  };
+
   return (
-    <AuthContext.Provider value={{ user, profile, loading, profileResolved, refreshProfile }}>
+    <AuthContext.Provider value={{ user, profile, loading, profileResolved, refreshProfile, signOut }}>
       {children}
     </AuthContext.Provider>
   );

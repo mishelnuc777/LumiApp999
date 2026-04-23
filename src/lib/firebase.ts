@@ -22,6 +22,11 @@ import {
   serverTimestamp,
   increment,
   runTransaction,
+  query,
+  where,
+  orderBy,
+  limit,
+  getDocs,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -201,7 +206,67 @@ export const updateUserBio = async (userId: string, bio: string) => {
   
   try {
     const docRef = doc(db, 'users', userId.trim());
-    await updateDoc(docRef, { bio: bio.trim() });
+    const userDoc = await getDoc(docRef);
+    
+    if (!userDoc.exists()) {
+      throw new Error('User not found');
+    }
+    
+    const userData = userDoc.data();
+    const trimmedBio = bio.trim();
+    
+    // Update the bio
+    await updateDoc(docRef, { bio: trimmedBio });
+    
+    // Only create bio post if bio is not empty and different from previous bio
+    if (trimmedBio && userData.bio !== trimmedBio) {
+      // Check if user has posted a bio update in the last 24 hours
+      const lastBioPostQuery = query(
+        collection(db, 'posts'),
+        where('authorId', '==', userId),
+        where('type', '==', 'bio'),
+        orderBy('createdAt', 'desc'),
+        limit(1)
+      );
+      
+      const lastBioPostSnapshot = await getDocs(lastBioPostQuery);
+      const now = new Date();
+      let shouldCreatePost = true;
+      
+      if (!lastBioPostSnapshot.empty) {
+        const lastPost = lastBioPostSnapshot.docs[0].data();
+        const lastPostDate = lastPost.createdAt?.toDate ? lastPost.createdAt.toDate() : new Date(lastPost.createdAt);
+        const hoursSinceLastPost = (now.getTime() - lastPostDate.getTime()) / (1000 * 60 * 60);
+        
+        // Only allow bio post every 24 hours
+        if (hoursSinceLastPost < 24) {
+          shouldCreatePost = false;
+        }
+      }
+      
+      if (shouldCreatePost) {
+        // Create a bio post
+        await addDoc(collection(db, 'posts'), {
+          authorId: userId,
+          authorPseudonym: userData.pseudonym || 'Anonymous',
+          authorAvatar: userData.avatarUrl || userData.photoURL || '',
+          title: 'Bio Update',
+          content: `🧠 Updated my bio:\n\n"${trimmedBio}"`,
+          imageUrl: null,
+          communityId: 'all',
+          communityName: 'Enfermería Global',
+          upvotes: 0,
+          downvotes: 0,
+          score: 0,
+          commentCount: 0,
+          createdAt: serverTimestamp(),
+          medicalFlag: false,
+          isAnonymous: false,
+          hashtags: [],
+          type: 'bio'
+        });
+      }
+    }
   } catch (error: any) {
     console.error('Error updating user bio:', error);
     throw new Error(`Failed to update bio: ${error?.message || 'Unknown error'}`);

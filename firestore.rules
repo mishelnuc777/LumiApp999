@@ -143,5 +143,32 @@ service cloud.firestore {
       allow delete: if request.auth != null
         && resource.data.followerId == request.auth.uid;
     }
+
+    // Appointments collection for scheduling
+    match /appointments/{appointmentId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn()
+        && incoming().userId == request.auth.uid
+        && incoming().date is string
+        && incoming().time is string
+        && incoming().type in ['psychological', 'medical']
+        && incoming().hospital is string
+        && incoming().location is string
+        && incoming().voucherCode is string
+        && incoming().createdAt == request.time;
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // Reports collection
+    match /reports/{reportId} {
+      allow create: if isSignedIn()
+        && incoming().reporterId == request.auth.uid
+        && incoming().postId is string
+        && incoming().reason is string
+        && incoming().createdAt == request.time;
+      allow read: if isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['moderator', 'admin'];
+    }
   }
 }
